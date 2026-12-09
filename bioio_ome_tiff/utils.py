@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 from xml.etree import ElementTree as ET
@@ -706,6 +707,22 @@ def physical_pixel_sizes(ome: OME, scene: int = 0) -> types.PhysicalPixelSizes:
     return types.PhysicalPixelSizes(
         p.physical_size_z, p.physical_size_y, p.physical_size_x
     )
+
+
+def time_interval(ome: OME, scene: int = 0) -> types.TimeInterval:
+    """
+    Returns
+    -------
+    interval: TimeInterval
+        The time between T planes as a ``datetime.timedelta``, from the
+        ``TimeIncrement`` of the scene's ``Pixels``, in its ``TimeIncrementUnit``.
+        ``None`` when there is no ``TimeIncrement``.
+    """
+    p = ome.images[scene].pixels
+    if p.time_increment is None:
+        return None
+    seconds = types.ureg.Quantity(p.time_increment, p.time_increment_unit.value)
+    return timedelta(seconds=seconds.to("s").magnitude)
 
 
 def generate_coord_array(

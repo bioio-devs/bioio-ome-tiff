@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+from datetime import timedelta
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -514,3 +515,49 @@ def test_time_coords_from_planes(
         img.xarray_dask_data.coords[dimensions.DimensionNames.Time].values,
         expected_time_coords,
     )
+
+
+@pytest.mark.parametrize(
+    "time_increment, time_increment_unit, expected_time_interval",
+    [
+        (None, model.UnitsTime.SECOND, None),
+        (2.5, model.UnitsTime.SECOND, timedelta(seconds=2.5)),
+        (250.0, model.UnitsTime.MILLISECOND, timedelta(milliseconds=250)),
+        (1.5, model.UnitsTime.MINUTE, timedelta(seconds=90)),
+    ],
+)
+def test_time_interval(
+    tmp_path: Path,
+    time_increment: Optional[float],
+    time_increment_unit: model.UnitsTime,
+    expected_time_interval: Optional[timedelta],
+) -> None:
+    pixels = model.Pixels(
+        dimension_order="XYZCT",
+        type="uint8",
+        size_t=3,
+        size_c=1,
+        size_z=1,
+        size_y=4,
+        size_x=4,
+        channels=[model.Channel(id="Channel:0:0", samples_per_pixel=1)],
+        tiff_data_blocks=[model.TiffData(plane_count=3)],
+        time_increment=time_increment,
+        time_increment_unit=time_increment_unit,
+    )
+    ome = OME(images=[model.Image(id="Image:0", pixels=pixels)])
+    path = tmp_path / "time_increment.ome.tiff"
+    tifffile.imwrite(
+        path,
+        np.zeros((3, 4, 4), dtype=np.uint8),
+        ome=True,
+        photometric="minisblack",
+        metadata={"axes": "TYX"},
+    )
+    tifffile.tiffcomment(path, ome.to_xml().encode())
+
+    img = Reader(path)
+
+    assert img.time_interval == expected_time_interval
+    if expected_time_interval is not None:
+        assert img.scale.T == expected_time_interval.total_seconds()
