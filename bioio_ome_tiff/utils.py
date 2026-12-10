@@ -5,6 +5,7 @@ import logging
 import os
 import re
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 from xml.etree import ElementTree as ET
@@ -13,7 +14,7 @@ import lxml.etree
 import numpy as np
 from bioio_base import dimensions, types
 from ome_types import OME
-from ome_types.model.simple_types import PixelType
+from ome_types.model.simple_types import PixelType, UnitsTime
 
 ###############################################################################
 
@@ -648,7 +649,12 @@ def get_coords_from_ome(
     # If global linear timescale we can np.linspace with metadata
     if scene_meta.pixels.time_increment is not None:
         coords[dimensions.DimensionNames.Time] = generate_coord_array(
-            0, scene_meta.pixels.size_t, scene_meta.pixels.time_increment
+            0,
+            scene_meta.pixels.size_t,
+            _to_seconds(
+                scene_meta.pixels.time_increment,
+                scene_meta.pixels.time_increment_unit,
+            ),
         )
     # If non global linear timescale, we need to create an array of every plane
     # time value
@@ -656,7 +662,7 @@ def get_coords_from_ome(
         # Planes are optional and DeltaT is optional on each plane, so only use
         # them when every timepoint has a DeltaT
         t_index_to_delta_map = {
-            p.the_t: p.delta_t
+            p.the_t: _to_seconds(p.delta_t, p.delta_t_unit)
             for p in scene_meta.pixels.planes
             if p.delta_t is not None
         }
@@ -706,6 +712,26 @@ def physical_pixel_sizes(ome: OME, scene: int = 0) -> types.PhysicalPixelSizes:
     return types.PhysicalPixelSizes(
         p.physical_size_z, p.physical_size_y, p.physical_size_x
     )
+
+
+def time_interval(ome: OME, scene: int = 0) -> types.TimeInterval:
+    """
+    Returns
+    -------
+    interval: TimeInterval
+        The time between T planes as a ``datetime.timedelta``, from the
+        ``TimeIncrement`` of the scene's ``Pixels``, in its ``TimeIncrementUnit``.
+        ``None`` when there is no ``TimeIncrement``.
+    """
+    p = ome.images[scene].pixels
+    if p.time_increment is None:
+        return None
+    return timedelta(seconds=_to_seconds(p.time_increment, p.time_increment_unit))
+
+
+def _to_seconds(value: float, unit: UnitsTime) -> float:
+    # Time coords and time_interval share this so they always agree on units.
+    return types.ureg.Quantity(value, unit.value).to("s").magnitude
 
 
 def generate_coord_array(

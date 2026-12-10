@@ -25,6 +25,7 @@ from .utils import (
     get_coords_from_ome,
     get_dims_from_ome,
     physical_pixel_sizes,
+    time_interval,
 )
 
 ###############################################################################
@@ -485,6 +486,18 @@ class Reader(reader.Reader):
         metadata for unit information.
         """
         return physical_pixel_sizes(self.metadata, self.current_scene_index)
+
+    @property
+    def time_interval(self) -> types.TimeInterval:
+        """
+        Returns
+        -------
+        interval: TimeInterval
+            The time between T planes as a ``datetime.timedelta``, from the
+            ``TimeIncrement`` of the current scene. ``None`` when the file has no
+            ``TimeIncrement``.
+        """
+        return time_interval(self.metadata, self.current_scene_index)
 
     @property
     def micromanager_metadata(self) -> Dict[str | int, Any]:
