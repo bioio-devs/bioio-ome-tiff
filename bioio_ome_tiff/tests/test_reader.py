@@ -481,6 +481,20 @@ def test_micromanager_metadata(filename: str) -> None:
             ],
             [0, 5, 10],
         ),
+        # DeltaT in milliseconds
+        (
+            [
+                model.Plane(
+                    the_t=t,
+                    the_c=0,
+                    the_z=0,
+                    delta_t=500.0 * t,
+                    delta_t_unit=model.UnitsTime.MILLISECOND,
+                )
+                for t in range(3)
+            ],
+            [0, 0.5, 1.0],
+        ),
     ],
 )
 def test_time_coords_from_planes(
@@ -520,7 +534,10 @@ def test_time_coords_from_planes(
 @pytest.mark.parametrize(
     "time_increment, time_increment_unit, expected_time_interval",
     [
+        # A unit of None leaves TimeIncrementUnit out of the XML (OME default: s)
+        (None, None, None),
         (None, model.UnitsTime.SECOND, None),
+        (2.5, None, timedelta(seconds=2.5)),
         (2.5, model.UnitsTime.SECOND, timedelta(seconds=2.5)),
         (250.0, model.UnitsTime.MILLISECOND, timedelta(milliseconds=250)),
         (1.5, model.UnitsTime.MINUTE, timedelta(seconds=90)),
@@ -529,9 +546,14 @@ def test_time_coords_from_planes(
 def test_time_interval(
     tmp_path: Path,
     time_increment: Optional[float],
-    time_increment_unit: model.UnitsTime,
+    time_increment_unit: Optional[model.UnitsTime],
     expected_time_interval: Optional[timedelta],
 ) -> None:
+    unit_kwargs = (
+        {}
+        if time_increment_unit is None
+        else {"time_increment_unit": time_increment_unit}
+    )
     pixels = model.Pixels(
         dimension_order="XYZCT",
         type="uint8",
@@ -543,7 +565,7 @@ def test_time_interval(
         channels=[model.Channel(id="Channel:0:0", samples_per_pixel=1)],
         tiff_data_blocks=[model.TiffData(plane_count=3)],
         time_increment=time_increment,
-        time_increment_unit=time_increment_unit,
+        **unit_kwargs,
     )
     ome = OME(images=[model.Image(id="Image:0", pixels=pixels)])
     path = tmp_path / "time_increment.ome.tiff"
@@ -560,4 +582,9 @@ def test_time_interval(
 
     assert img.time_interval == expected_time_interval
     if expected_time_interval is not None:
-        assert img.scale.T == expected_time_interval.total_seconds()
+        seconds = expected_time_interval.total_seconds()
+        assert img.scale.T == seconds
+        np.testing.assert_allclose(
+            img.xarray_dask_data.coords[dimensions.DimensionNames.Time].values,
+            [0, seconds, 2 * seconds],
+        )
