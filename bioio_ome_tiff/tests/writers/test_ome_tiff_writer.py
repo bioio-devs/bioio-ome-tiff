@@ -8,7 +8,7 @@ import bioio_base as biob
 import numpy as np
 import pytest
 import tifffile
-from ome_types import to_xml
+from ome_types import from_xml, to_xml
 from ome_types.model import OME
 
 from bioio_ome_tiff import Reader
@@ -522,6 +522,29 @@ def test_ome_tiff_writer_spatial_pixel_sizes(
     )
 
     assert tuple(Reader(save_uri).physical_pixel_sizes) == expected
+
+
+@pytest.mark.parametrize(
+    "dim_order, shape",
+    [("YX", (4, 6)), ("ZYX", (2, 4, 6))],
+)
+def test_ome_tiff_writer_named_pixel_sizes(
+    tmp_path: pathlib.Path, dim_order: str, shape: Tuple[int, ...]
+) -> None:
+    sizes = biob.types.PhysicalPixelSizes(2.0, 0.5, 0.25)
+    data = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
+    save_uri = tmp_path / "named-sizes.ome.tiff"
+
+    OmeTiffWriter.save(data, save_uri, dim_order=dim_order, physical_pixel_sizes=sizes)
+
+    with tifffile.TiffFile(save_uri) as tiff:
+        pixels = from_xml(tiff.ome_metadata).images[0].pixels
+        assert (
+            pixels.physical_size_z,
+            pixels.physical_size_y,
+            pixels.physical_size_x,
+        ) == sizes
+        np.testing.assert_array_equal(tiff.asarray(), data)
 
 
 def test_ome_tiff_writer_custom_compression(tmp_path: pathlib.Path) -> None:

@@ -234,7 +234,9 @@ class OmeTiffWriter(Writer):
             dim_order = [dim_order] * num_images
         if image_name is None or isinstance(image_name, str):
             image_name = [image_name] * num_images
-        if isinstance(physical_pixel_sizes, (list, tuple)) and isinstance(
+        if isinstance(physical_pixel_sizes, biob.types.PhysicalPixelSizes):
+            physical_pixel_sizes = [physical_pixel_sizes] * num_images
+        elif isinstance(physical_pixel_sizes, (list, tuple)) and isinstance(
             physical_pixel_sizes[0], (int, float)
         ):
             # Sizes for only the spatial dims present, e.g. [Y, X] for "CYX"
