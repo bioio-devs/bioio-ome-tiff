@@ -11,6 +11,7 @@ from bioio_base import dimensions, exceptions, test_utilities
 from ome_types import OME, model
 
 from bioio_ome_tiff import Reader
+from bioio_ome_tiff.writers import OmeTiffWriter
 
 from .conftest import LOCAL_RESOURCES_DIR
 
@@ -588,3 +589,27 @@ def test_time_interval(
             img.xarray_dask_data.coords[dimensions.DimensionNames.Time].values,
             [0, seconds, 2 * seconds],
         )
+
+
+@pytest.mark.parametrize(
+    "shape, dim_order",
+    [
+        ((1, 7), "YX"),
+        ((6, 1), "YX"),
+        ((1, 1), "YX"),
+        ((5, 1, 7), "TYX"),
+        ((2, 3, 6, 1), "CZYX"),
+        ((1, 7, 3), "YXS"),
+    ],
+)
+def test_single_pixel_height_or_width(
+    tmp_path: Path, shape: Tuple[int, ...], dim_order: str
+) -> None:
+    data = np.arange(np.prod(shape), dtype=np.uint8).reshape(shape)
+    path = tmp_path / "single_pixel.ome.tiff"
+    OmeTiffWriter.save(data, path, dim_order=dim_order)
+
+    reader = Reader(path)
+
+    np.testing.assert_array_equal(reader.get_image_data(dim_order), data)
+    np.testing.assert_array_equal(reader.get_image_dask_data(dim_order).compute(), data)
