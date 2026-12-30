@@ -280,9 +280,13 @@ class Reader(reader.Reader):
         # The file may not have all the data but OME requires certain dimensions
         # expand to fill
         expand_dim_ops: List[Optional[slice]] = []
-        for d_size in ome_shape:
-            # Add empty dimension where OME requires dimension but no data exists
-            if d_size == 1:
+        for d, d_size in zip(dims, ome_shape):
+            # Add empty dimension where OME requires dimension but no data exists.
+            # tifffile drops dimensions of size one, but always keeps Y and X.
+            if d_size == 1 and d not in (
+                dimensions.DimensionNames.SpatialY,
+                dimensions.DimensionNames.SpatialX,
+            ):
                 expand_dim_ops.append(None)
             # Add full slice where data exists
             else:
