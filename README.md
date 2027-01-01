@@ -41,6 +41,24 @@ img = BioImage("my_file.ome.tiff", reader=bioio_ome_tiff.Reader)
 img.data
 ```
 
+### Reading small spatial regions of large images
+
+For tiled or stripped TIFF files, opt in to native spatial chunks instead of
+loading whole YX planes for each delayed read. Compute only the desired crop:
+
+```python
+img = BioImage(
+    "large_file.ome.tiff", reader=bioio_ome_tiff.Reader,
+    native_spatial_chunks=True,
+)
+crop = img.get_image_dask_data("YX", T=0, C=0, Z=0)[100:200, 100:200].compute()
+```
+
+The default remains whole-plane chunking, which can be faster for complete
+images. `native_spatial_chunks=True` uses the TIFF's tile/strip sizes for Y and X,
+while grouping other dimensions as specified by `chunk_dims`. No TIFF file
+handle is retained between Dask tasks.
+
 ## OmeTiffWriter
 
 Import for the writer:
