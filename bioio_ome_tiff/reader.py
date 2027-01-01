@@ -19,6 +19,14 @@ from pydantic import ValidationError
 from tifffile.tifffile import TiffFile, TiffFileError, TiffTags, imread
 from xmlschema import XMLSchemaValidationError
 from xmlschema.exceptions import XMLSchemaValueError
+from zarr.abc.store import (
+    ByteRequest,
+    OffsetByteRequest,
+    RangeByteRequest,
+    SuffixByteRequest,
+)
+from zarr.core.buffer import Buffer, BufferPrototype
+from zarr.storage import WrapperStore
 
 from .utils import (
     clean_ome_xml_for_known_issues,
@@ -35,6 +43,30 @@ log = logging.getLogger(__name__)
 ###############################################################################
 
 
+class _FullChunkStore(WrapperStore):
+    """Read full decoded TIFF chunks when Zarr requests bytes of an edge tile."""
+
+    async def get(
+        self,
+        key: str,
+        prototype: BufferPrototype,
+        byte_range: Optional[ByteRequest] = None,
+    ) -> Optional[Buffer]:
+        # tifffile's Zarr store decodes whole tiles/strips and does not
+        # implement byte-range reads. Some Zarr versions request these when
+        # selecting the valid pixels of an incomplete edge tile/strip.
+        value = await self._store.get(key, prototype)
+        if value is None or byte_range is None:
+            return value
+        if isinstance(byte_range, RangeByteRequest):
+            return value[byte_range.start : byte_range.end]
+        if isinstance(byte_range, OffsetByteRequest):
+            return value[byte_range.offset :]
+        if isinstance(byte_range, SuffixByteRequest):
+            return value[max(0, len(value) - byte_range.suffix) :]
+        raise TypeError(f"Unsupported byte range: {byte_range!r}")
+
+
 class Reader(reader.Reader):
     """
     Wraps the tifffile and ome-types APIs to provide the same BioIO Reader Plugin
@@ -49,6 +81,11 @@ class Reader(reader.Reader):
         Note: Dimensions.SpatialY, Dimensions.SpatialX, and DimensionNames.Samples,
         will always be added to the list if not present during dask array
         construction.
+    native_spatial_chunks: bool
+        Split Y and X using the TIFF's native tile or strip layout for delayed
+        reads. Other dimensions continue to follow ``chunk_dims``. This can
+        reduce memory and I/O for small spatial selections, at the cost of more
+        tasks and file opens when computing a full image. Default: False.
     clean_metadata: bool
         Should the OME XML metadata found in the file be cleaned for known
         AICSImageIO 3.x and earlier created errors.
@@ -207,6 +244,7 @@ class Reader(reader.Reader):
         chunk_dims: Union[str, List[str]] = dimensions.DEFAULT_CHUNK_DIMS,
         clean_metadata: bool = True,
         fs_kwargs: Dict[str, Any] = {},
+        native_spatial_chunks: bool = False,
         **kwargs: Any,
     ):
         # Expand details of provided image
@@ -217,6 +255,7 @@ class Reader(reader.Reader):
         )
 
         # Store params
+        self.native_spatial_chunks = native_spatial_chunks
         if isinstance(chunk_dims, str):
             chunk_dims = list(chunk_dims)
 
@@ -296,8 +335,9 @@ class Reader(reader.Reader):
         fs: AbstractFileSystem,
         path: str,
         scene: int,
-        retrieve_indices: Tuple[Union[int, slice]],
+        retrieve_indices: Tuple[Union[int, slice], ...],
         transpose_indices: List[int],
+        chunkmode: str = "page",
     ) -> np.ndarray:
         """
         Open a file for reading, construct a Zarr store, select data, and compute to
@@ -314,6 +354,8 @@ class Reader(reader.Reader):
             The image indices to retrieve.
         transpose_indices: List[int]
             The indices to transpose to prior to requesting data.
+        chunkmode: str
+            Whether the Zarr store reads whole pages or native tiles/strips.
         Returns
         -------
         chunk: np.ndarray
@@ -325,10 +367,12 @@ class Reader(reader.Reader):
                 aszarr=True,
                 series=scene,
                 level=0,
-                chunkmode="page",
+                chunkmode=chunkmode,
                 is_mmstack=False,
             ) as store:
-                arr = da.from_zarr(store)
+                arr = da.from_zarr(
+                    _FullChunkStore(store) if chunkmode == "strile" else store
+                )
                 arr = arr.transpose(transpose_indices)
 
                 # By setting the compute call to always use a "synchronous" scheduler,
@@ -337,6 +381,24 @@ class Reader(reader.Reader):
                 # In doing so, we shouldn't run into any worker data transfer and
                 # handoff _during_ a read.
                 return arr[retrieve_indices].compute(scheduler="synchronous")
+
+    @staticmethod
+    def _get_native_spatial_chunk(
+        fs: AbstractFileSystem,
+        path: str,
+        scene: int,
+        block_info: Optional[Dict[Optional[int], Dict[str, Any]]] = None,
+    ) -> np.ndarray:
+        # map_blocks provides the exact image slice for this task. Keep this
+        # function independent of the metadata TIFF handle, which is closed
+        # before any Dask tasks run.
+        assert block_info is not None
+        slices = tuple(
+            slice(start, stop) for start, stop in block_info[None]["array-location"]
+        )
+        return Reader._get_image_data(
+            fs, path, scene, slices, list(range(len(slices))), chunkmode="strile"
+        )
 
     def _general_data_array_constructor(
         self,
@@ -579,6 +641,31 @@ class Reader(reader.Reader):
                 f"number of dimensions found for this scene. "
                 f"This scene shape: {selected_scene.shape}, "
                 f"Provided dims string: {selected_scene_dims}"
+            )
+
+        if self.native_spatial_chunks:
+            # Inspect only the native chunk metadata while the TIFF is open.
+            # No Zarr store or TIFF handle is captured by the Dask graph.
+            with selected_scene.aszarr(level=0, chunkmode="strile") as store:
+                native_sizes = da.from_zarr(store).chunksize
+
+            chunk_sizes = tuple(
+                native if dim in ("Y", "X") else size if dim in self.chunk_dims else 1
+                for dim, size, native in zip(
+                    selected_scene_dims, selected_scene.shape, native_sizes
+                )
+            )
+            chunks = da.core.normalize_chunks(
+                chunk_sizes, shape=selected_scene.shape, dtype=selected_scene.dtype
+            )
+            return da.map_blocks(
+                Reader._get_native_spatial_chunk,
+                chunks=chunks,
+                dtype=selected_scene.dtype,
+                meta=np.empty((0,) * len(chunks), dtype=selected_scene.dtype),
+                fs=self._fs,
+                path=self._path,
+                scene=self.current_scene_index,
             )
 
         # Constuct the chunk and non-chunk shapes one dim at a time
